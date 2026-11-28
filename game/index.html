@@ -3,14 +3,247 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pocket Quarry</title>
+<title>Skyfall Isles — Kepulauan Langit</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2314122b'/%3E%3Cpath d='M16 4l7 9-7 15-7-15z' fill='%238ff4ff'/%3E%3C/svg%3E">
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #11141b; }
-  #game { position: fixed; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; touch-action: none; }
+  :root {
+    --ink: #fff3df;
+    --muted: #d8c3ad;
+    --amber: #ffc46b;
+    --cyan: #8ff4ff;
+    --danger: #ff7a6b;
+    --panel: rgba(22, 15, 26, 0.72);
+    --edge: rgba(255, 200, 140, 0.32);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden; background: #151126;
+    color: var(--ink); font-family: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+    user-select: none;
+  }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
+  #hud { position: fixed; inset: 0; pointer-events: none; display: none; }
+  #hud.on { display: block; }
+
+  .stats {
+    position: absolute; top: 18px; left: 18px; display: grid;
+    grid-template-columns: repeat(2, minmax(132px, auto)); gap: 8px 10px;
+    padding: 12px 16px; background: var(--panel);
+    border: 1px solid var(--edge); border-radius: 12px;
+    backdrop-filter: blur(7px); box-shadow: 0 10px 34px rgba(0,0,0,0.25);
+  }
+  .stat { display: flex; flex-direction: column; gap: 2px; }
+  .stat .label { font-size: 10px; letter-spacing: 0.16em; color: var(--muted); text-transform: uppercase; }
+  .stat .value { font-size: 19px; font-weight: 700; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+  #stat-shards { color: var(--cyan); }
+  #stat-integrity { color: #b8f5a8; }
+  #stat-wave { color: var(--amber); }
+  #stat-score { color: #ffe0a8; }
+  .stats.low #stat-integrity { color: var(--danger); animation: pulse 0.9s infinite alternate; }
+  @keyframes pulse { from { opacity: 0.55; } to { opacity: 1; } }
+
+  .crosshair {
+    position: absolute; left: 50%; top: 50%; width: 22px; height: 22px;
+    transform: translate(-50%, -50%); opacity: 0.85;
+  }
+  .crosshair:before, .crosshair:after {
+    content: ""; position: absolute; background: #fff6df; box-shadow: 0 0 5px rgba(255,210,140,0.9);
+  }
+  .crosshair:before { left: 10px; top: 3px; width: 2px; height: 16px; }
+  .crosshair:after { left: 3px; top: 10px; width: 16px; height: 2px; }
+
+  .hotbar {
+    position: absolute; left: 50%; bottom: 22px; transform: translateX(-50%);
+    display: flex; gap: 7px; padding: 8px; background: var(--panel);
+    border: 1px solid var(--edge); border-radius: 12px; backdrop-filter: blur(7px);
+  }
+  .slot {
+    width: 72px; padding: 6px 4px; border-radius: 8px; text-align: center;
+    border: 1px solid rgba(255,255,255,0.08); background: rgba(255,255,255,0.035);
+    font-size: 10px; letter-spacing: 0.06em; color: var(--muted);
+  }
+  .slot .num { display: block; font-size: 11px; color: #f7d9a6; font-weight: 700; }
+  .slot.active { border-color: var(--amber); background: rgba(255,180,90,0.16); color: var(--ink); box-shadow: 0 0 16px rgba(255,170,80,0.22); }
+  .slot.anchor.active { border-color: var(--cyan); background: rgba(90,230,220,0.15); box-shadow: 0 0 16px rgba(90,230,220,0.25); }
+
+  .hint {
+    position: absolute; right: 18px; bottom: 24px; font-size: 11px; color: var(--muted);
+    letter-spacing: 0.08em; text-align: right; line-height: 1.7; text-shadow: 0 1px 6px #000;
+  }
+  .hint b { color: var(--ink); font-weight: 600; }
+
+  #toast {
+    position: absolute; left: 50%; top: 22%; transform: translate(-50%, -8px);
+    padding: 10px 18px; border-radius: 999px; background: rgba(24, 16, 28, 0.86);
+    border: 1px solid var(--edge); color: var(--ink); font-size: 14px; letter-spacing: 0.03em;
+    opacity: 0; transition: opacity 0.25s, transform 0.25s; pointer-events: none;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  .screen {
+    position: fixed; inset: 0; display: flex; align-items: center; padding: 6vh 7vw;
+    background:
+      radial-gradient(120% 100% at 80% 40%, rgba(20,14,30,0) 0%, rgba(20,14,30,0.18) 38%, rgba(16,11,24,0.82) 100%),
+      linear-gradient(90deg, rgba(14,10,22,0.92) 0%, rgba(14,10,22,0.55) 42%, rgba(14,10,22,0.06) 72%);
+    z-index: 5;
+  }
+  .screen.hidden { display: none; }
+  .screen .card { width: min(620px, 100%); }
+  .eyebrow { font-size: 11px; letter-spacing: 0.38em; color: var(--amber); text-transform: uppercase; margin-bottom: 14px; }
+  h1 {
+    font-family: Georgia, "Times New Roman", serif; font-weight: 700;
+    font-size: clamp(46px, 7vw, 84px); line-height: 0.92; margin: 0 0 8px;
+    letter-spacing: 0.01em; text-shadow: 0 8px 40px rgba(0,0,0,0.45), 0 0 60px rgba(255,150,80,0.16);
+  }
+  h1 span { color: var(--amber); display: block; font-style: italic; font-size: 0.55em; letter-spacing: 0.06em; margin-top: 8px; }
+  .lede { color: #f0d9c2; font-size: 16px; line-height: 1.55; max-width: 540px; margin: 18px 0 20px; }
+  .lede b { color: var(--cyan); font-weight: 600; }
+  .twist {
+    border-left: 3px solid var(--amber); padding: 9px 0 9px 15px; margin: 0 0 26px;
+    color: #ffe5bd; font-size: 14px; line-height: 1.55; max-width: 550px; background: linear-gradient(90deg, rgba(255,170,90,0.09), transparent);
+  }
+  .twist b { color: #fff; }
+  .play {
+    appearance: none; border: 1px solid rgba(255,205,140,0.7); cursor: pointer;
+    background: linear-gradient(180deg, #ffc86f, #e8993d); color: #2a170b;
+    font: 700 17px/1 "Trebuchet MS", sans-serif; letter-spacing: 0.14em;
+    padding: 18px 30px; border-radius: 4px; text-transform: uppercase;
+    box-shadow: 0 12px 38px rgba(255,150,60,0.3), inset 0 1px 0 rgba(255,255,255,0.55);
+    transition: transform 0.12s, box-shadow 0.12s;
+  }
+  .play:hover { transform: translateY(-2px); box-shadow: 0 16px 44px rgba(255,150,60,0.4), inset 0 1px 0 rgba(255,255,255,0.6); }
+  .play small { display: block; font-size: 9px; letter-spacing: 0.2em; margin-top: 7px; opacity: 0.7; font-weight: 600; }
+  .controls {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 22px;
+    margin-top: 26px; font-size: 12px; color: var(--muted); letter-spacing: 0.02em;
+  }
+  .controls b { color: var(--ink); font-weight: 600; }
+  kbd {
+    display: inline-block; min-width: 20px; padding: 2px 5px; margin-right: 5px;
+    border: 1px solid rgba(255,255,255,0.22); border-radius: 3px; background: rgba(255,255,255,0.07);
+    font: 11px/1.4 ui-monospace, monospace; color: #fff0d6; text-align: center;
+  }
+  .footnote { margin-top: 24px; font-size: 11px; color: rgba(230,205,180,0.6); letter-spacing: 0.06em; }
+
+  .endcard { text-align: left; }
+  .endcard h2 {
+    font-family: Georgia, serif; font-size: clamp(38px, 6vw, 64px); margin: 0 0 10px; line-height: 1;
+  }
+  .endcard.win h2 { color: #b8f5a8; }
+  .endcard.lose h2 { color: var(--danger); }
+  .endcard p { color: #f0d9c2; font-size: 15px; line-height: 1.6; max-width: 480px; }
+  .scoreline { display: flex; gap: 28px; margin: 22px 0 26px; }
+  .scoreline div { display: flex; flex-direction: column; gap: 3px; }
+  .scoreline .k { font-size: 10px; letter-spacing: 0.18em; color: var(--muted); text-transform: uppercase; }
+  .scoreline .v { font-size: 28px; font-weight: 700; color: var(--amber); font-variant-numeric: tabular-nums; }
+  .again {
+    appearance: none; cursor: pointer; border: 1px solid rgba(255,205,140,0.55);
+    background: rgba(255,190,100,0.12); color: var(--ink); border-radius: 4px;
+    font: 700 13px/1 "Trebuchet MS", sans-serif; letter-spacing: 0.14em; text-transform: uppercase;
+    padding: 15px 22px;
+  }
+  .again:hover { background: rgba(255,190,100,0.2); }
+  #mute-indicator { color: var(--danger); font-size: 10px; letter-spacing: 0.14em; margin-top: 3px; display: none; }
+  #mute-indicator.on { display: block; }
+
+  @media (max-width: 740px) {
+    .controls { grid-template-columns: 1fr; }
+    .slot { width: 58px; }
+    .hint { display: none; }
+  }
+  @media (max-height: 680px) {
+    .screen { padding: 3vh 5vw; }
+    h1 { font-size: clamp(34px, 5.2vw, 58px); }
+    h1 span { font-size: 0.58em; margin-top: 3px; }
+    .eyebrow { margin-bottom: 8px; }
+    .lede { font-size: 13px; line-height: 1.45; margin: 10px 0 10px; }
+    .twist { font-size: 12px; line-height: 1.45; margin-bottom: 13px; padding: 6px 0 6px 12px; }
+    .play { padding: 12px 22px; font-size: 14px; }
+    .play small { margin-top: 4px; }
+    .controls { margin-top: 13px; gap: 3px 16px; font-size: 11px; }
+    .footnote { display: none; }
+  }
 </style>
 </head>
 <body>
-<canvas id="game" aria-label="Pocket Quarry: dig through the block ground, place blocks and bring up six gems"></canvas>
+<canvas id="game" aria-label="Skyfall Isles: a voxel sandbox on floating islands whose rim crumbles"></canvas>
+
+<div id="hud">
+  <div class="stats" id="stats">
+    <div class="stat"><span class="label">Skyshards</span><span class="value" id="stat-shards">0 / 12</span></div>
+    <div class="stat"><span class="label">Island integrity</span><span class="value" id="stat-integrity">100%</span></div>
+    <div class="stat"><span class="label">Next crumble</span><span class="value" id="stat-wave">30s</span></div>
+    <div class="stat"><span class="label">Score</span><span class="value" id="stat-score">0</span>
+      <span id="mute-indicator">MUTED</span>
+    </div>
+  </div>
+  <div class="crosshair"></div>
+  <div class="hotbar" id="hotbar">
+    <div class="slot active" data-slot="0"><span class="num">1</span>Grass</div>
+    <div class="slot" data-slot="1"><span class="num">2</span>Rock</div>
+    <div class="slot" data-slot="2"><span class="num">3</span>Sand</div>
+    <div class="slot" data-slot="3"><span class="num">4</span>Timber</div>
+    <div class="slot anchor" data-slot="4"><span class="num">5</span>Anchor Root</div>
+  </div>
+  <div class="hint"><b>WASD</b> move &nbsp; <b>Space</b> jump &nbsp; <b>Shift</b> sprint<br><b>LMB</b> break &nbsp; <b>RMB</b> place &nbsp; <b>R</b> restart &nbsp; <b>M</b> mute</div>
+  <div id="toast"></div>
+</div>
+
+<div id="title" class="screen">
+  <div class="card">
+    <div class="eyebrow">make.fun · Make Minecraft (with a twist!)</div>
+    <h1>Skyfall Isles<span>Kepulauan Langit</span></h1>
+    <p class="lede">A voxel sandbox on floating islands. Mine inward, build inward, and gather <b>12 Skyshards</b> before you cross the timber bridge to the <b>Cloud Camp</b>.</p>
+    <p class="twist"><b>The rim crumbles.</b> Every 30 seconds the exposed edge of every island cracks and falls into the void. Anchor Roots hold the rim around them — building outward without them is a losing strategy.</p>
+    <button class="play" id="play-button">Click to play<small>mouse look · pointer lock</small></button>
+    <div class="controls">
+      <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> move</div>
+      <div><kbd>Mouse</kbd> look · <kbd>Space</kbd> jump</div>
+      <div><kbd>LMB</kbd> break block · <kbd>RMB</kbd> place block</div>
+      <div><kbd>1</kbd>–<kbd>5</kbd> select block · <kbd>Shift</kbd> sprint</div>
+      <div><kbd>R</kbd> restart · <kbd>M</kbd> mute</div>
+      <div>Fall = lost. Integrity 0% = lost.</div>
+    </div>
+    <div class="footnote">Seeded world · same seed, same islands · all art and sound generated in code</div>
+  </div>
+</div>
+
+<div id="win" class="screen hidden">
+  <div class="card endcard win">
+    <div class="eyebrow">Camp reached</div>
+    <h2>The Cloud Camp is safe.</h2>
+    <p>You gathered every Skyshard and made it across the isles. The rim can keep falling — you built inward, and the camp still stands.</p>
+    <div class="scoreline">
+      <div><span class="k">Score</span><span class="v" id="win-score">0</span></div>
+      <div><span class="k">Shards</span><span class="v">12 / 12</span></div>
+      <div><span class="k">Time</span><span class="v" id="win-time">0:00</span></div>
+    </div>
+    <button class="again" id="restart-win">Play again · R</button>
+  </div>
+</div>
+
+<div id="lose" class="screen hidden">
+  <div class="card endcard lose">
+    <div class="eyebrow">Run ended</div>
+    <h2 id="lose-title">The void takes you.</h2>
+    <p id="lose-text">The islands keep their own counsel. Try again: mine inward, anchor the rim, and keep moving toward the camp.</p>
+    <div class="scoreline">
+      <div><span class="k">Score</span><span class="v" id="lose-score">0</span></div>
+      <div><span class="k">Shards</span><span class="v" id="lose-shards">0 / 12</span></div>
+      <div><span class="k">Time</span><span class="v" id="lose-time">0:00</span></div>
+    </div>
+    <button class="again" id="restart-lose">Try again · R</button>
+  </div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three.module.min.js"
+  }
+}
+</script>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

@@ -1,78 +1,108 @@
-// The screenshot scenes behind ?shot=start|play|end. Each one starts a fresh world from the seed
-// and plays the real rules forward: the digger walks, digs a shaft down toward the nearest gems and
-// builds a few blocks (the sand falls, as the twist says), so the same seed always gives the same frame.
-import { GEM, LAVA, STEP } from './config.js';
-import { MODE_PLAY, MODE_TITLE } from './game.js';
+import { AIR } from './blocks.js';
 
-/** Hold the controls for `seconds` of play. */
-function play(game, seconds, controls) {
-  for (let t = 0; t < seconds; t += STEP) game.step(STEP, { move: 0, jump: false, slot: -1, dig: false, place: false, mouse: { x: 0, y: 0 }, ...controls });
+function readySoon(delay = 0) {
+  setTimeout(() => {
+    let frames = 0;
+    const tick = () => {
+      frames++;
+      if (frames >= 3) window.__shotReady = true;
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, delay);
 }
 
-/** Dig straight down under the digger (both columns its body stands on) `depth` tiles, a tile at a time, falling as it goes. */
-function digDown(game, depth) {
-  for (let i = 0; i < depth; i += 1) {
-    const b = game.player.body;
-    const y = Math.floor(b.y + 1.75);
-    game.digAt(Math.floor(b.x), y);
-    game.digAt(Math.floor(b.x + 0.74), y);
-    play(game, 0.3, {});
-  }
-}
+// ?shot=title|play|crumble|camp&seed=N stages one deterministic scene and sets window.__shotReady.
+export function setupShot(kind, game) {
+  const { world, renderer, player, crumble, hud } = game;
+  player.enabled = false;
+  game.shotFrozen = true;
+  window.__shotReady = false;
 
-/** Dig the cells beside the digger, `steps` columns toward `side` (-1 or 1), walking into the gap. */
-function tunnel(game, side, steps) {
-  for (let i = 0; i < steps; i += 1) {
-    const b = game.player.body;
-    const x = Math.floor(b.x + 0.35) + side;
-    const y = Math.floor(b.y + 1.2);
-    game.digAt(x, y);
-    game.digAt(x, y - 1);
-    play(game, 0.1, { move: side });
+  if (kind === 'title') {
+    game.state = 'title';
+    hud.showTitle();
+    renderer.setCameraPose({ x: 31, y: 35, z: 64 }, { x: 32, y: 19.5, z: 32 });
+    readySoon(120);
+    return;
   }
-}
 
-/**
- * Set `game` to the named scene (start, play or end; any other name is start), returning the best time
- * the screen shows.
- */
-export function stageShot(name, game) {
-  game.reset();
-  if (name !== 'play' && name !== 'end') {
-    game.run.mode = MODE_TITLE;
-    return 0;
-  }
-  game.run.mode = MODE_PLAY;
-  play(game, 0.5, {});
-  // Walk to the column above the shallowest gem and dig down to its row, then tunnel to it.
-  const b = game.player.body;
-  const gems = game.world.state.gems.slice().sort((p, q) => p[1] - q[1] || Math.abs(p[0] - b.x) - Math.abs(q[0] - b.x));
-  const [gx, gy] = gems[0];
-  const side = gx > b.x ? 1 : -1;
-  for (let i = 0; i < 400 && Math.floor(game.player.body.x + 0.35) !== gx - side * 3; i += 1) play(game, 0.05, { move: side, jump: true });
-  play(game, 0.6, {});
-  digDown(game, Math.max(0, gy - Math.floor(game.player.body.y + 1.7) + 1));
-  tunnel(game, side, 4);
-  if (game.world.get(gx, gy) === GEM) game.digAt(gx, gy);
-  // Build a short stair back up: dirt, then sand on it, which holds; sand placed over the gap would drop.
-  game.run.slot = 0;
-  const px = Math.floor(game.player.body.x + 0.35) - side;
-  const py = Math.floor(game.player.body.y);
-  game.placeAt(px, py);
-  game.run.slot = 1;
-  game.placeAt(px, py - 1);
-  play(game, 1.2, {});
-  game.run.time += 71;
-  game.run.message = `Gem ${game.run.gems} of 6`;
-  if (name === 'end') {
-    // Head for the nearest lava pool and dig down into it, as a greedy digger does: the run ends in the lava.
-    let lavaX = -1;
-    for (let x = 0; x < game.world.width; x += 1) if (game.world.get(x, game.world.height - 3) === LAVA && (lavaX < 0 || Math.abs(x - game.player.body.x) < Math.abs(lavaX - game.player.body.x))) lavaX = x;
-    const way = lavaX > game.player.body.x ? 1 : -1;
-    for (let i = 0; i < 60 && (lavaX + 0.5 - (game.player.body.x + 0.375)) * way > 0.5; i += 1) tunnel(game, way, 1);
-    for (let i = 0; i < 60 && game.run.mode === MODE_PLAY; i += 1) digDown(game, 1);
-    game.run.time += 40;
-  }
-  return 0;
-}
+  game.state = 'play';
+  hud.showPlay();
 
+  if (kind === 'play') {
+    const top = world.topAt(38, 32);
+    player.position.set(38.5, top + 1.05, 32.5);
+    player.yaw = -Math.PI / 2;
+    player.pitch = -0.19;
+    renderer.syncCamera(player);
+    const bx = 41;
+    const bz = 32;
+    const by = world.topAt(bx, bz);
+    const id = world.get(bx, by, bz);
+    if (id !== AIR) {
+      world.set(bx, by, bz, AIR);
+      renderer.rebuildWorld();
+      renderer.spawnBreakParticles({ x: bx, y: by, z: bz }, id);
+    }
+    renderer.setHighlight({ x: 42, y: world.topAt(42, 32), z: 32 });
+    hud.select(0);
+    hud.update({ shards: 3, total: 12, integrity: 92, nextWave: 19, score: 438 });
+    readySoon(140);
+    return;
+  }
+
+  if (kind === 'crumble') {
+    // A cinematic look at the east rim rather than a first-person view of the void.
+    const top = world.topAt(40, 32);
+    renderer.setCameraPose({ x: 37, y: top + 8, z: 32 }, { x: 47, y: top - 7, z: 32 });
+    crumble.forceWave();
+    crumble.forceWave();
+    crumble.forceWave();
+    // Drop half of the doomed rim so cracks and falling blocks are visible together.
+    let doomed = 0;
+    for (const [k, entry] of [...crumble.cracks]) {
+      if (entry.timer <= 0) continue;
+      doomed++;
+      if (doomed % 2 !== 0) continue;
+      const block = world.get(entry.x, entry.y, entry.z);
+      if (block !== AIR) {
+        world.set(entry.x, entry.y, entry.z, AIR);
+        renderer.addFallingBlock(entry.x, entry.y, entry.z, block);
+        crumble.present = Math.max(0, crumble.present - 1);
+      }
+      crumble.cracks.delete(k);
+    }
+    renderer.rebuildWorld();
+    crumble.refreshCracks();
+    crumble.publishIntegrity();
+    hud.select(4);
+    hud.update({
+      shards: 5,
+      total: 12,
+      integrity: crumble.integrity,
+      nextWave: 21,
+      score: 742,
+    });
+    readySoon(420);
+    return;
+  }
+
+  if (kind === 'camp') {
+    const top = world.topAt(24, 32);
+    player.position.set(24.5, top + 1.05, 32.5);
+    player.yaw = Math.PI / 2;
+    player.pitch = -0.035;
+    renderer.syncCamera(player);
+    hud.select(3);
+    hud.update({ shards: 5, total: 12, integrity: 88, nextWave: 11, score: 690 });
+    readySoon(140);
+    return;
+  }
+
+  // Unknown shot name: fall back to the title.
+  game.state = 'title';
+  hud.showTitle();
+  renderer.setCameraPose({ x: 31, y: 35, z: 64 }, { x: 32, y: 19.5, z: 32 });
+  readySoon(120);
+}

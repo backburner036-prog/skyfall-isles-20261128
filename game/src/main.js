@@ -1,90 +1,248 @@
-// Boot and the one loop: input is read every frame, the game advances in fixed 1/60 s steps and the
-// renderer paints what is there. Title, play, paused, won and lost screens.
-//
-// ?seed=N fixes the world. ?shot=start|play|end (with &seed=N) stages that scene instead of running
-// the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, STEP, VIEW } from './config.js';
-import { createRandom } from './random.js';
-import { createGame, MODE_LOST, MODE_PAUSED, MODE_PLAY, MODE_TITLE, MODE_WON } from './game.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer } from './render.js';
-import { stageShot } from './shots.js';
+import { World } from './world.js';
+import { GameRenderer } from './render.js';
+import { Player } from './player.js';
+import { Crumble } from './crumble.js';
+import { AudioEngine } from './audio.js';
+import { Hud } from './hud.js';
+import { setupShot } from './shots.js';
 
-const MAX_FRAME = 0.25;
-const params = new URLSearchParams(window.location.search);
+const SHARD_TOTAL = 12;
+const params = new URLSearchParams(location.search);
+const seed = Number(params.get('seed')) || 7;
 const shot = params.get('shot');
-const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
-const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
 
-const canvas = document.getElementById('game');
-const game = createGame(createRandom(seed));
-const renderer = createRenderer(canvas);
+class Game {
+  constructor() {
+    this.seed = seed;
+    this.canvas = document.getElementById('game');
+    this.state = 'title';
+    this.shardsCollected = 0;
+    this.blocksPlaced = 0;
+    this.elapsed = 0;
+    this.startTime = 0;
+    this.lastTime = performance.now();
+    this.shotFrozen = false;
+    this.titleAngle = 0;
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
+    this.world = new World(this.seed);
+    this.renderer = new GameRenderer(this.canvas, this.world);
+    this.audio = new AudioEngine();
+    this.hud = new Hud({
+      onPlay: () => this.startPlay(),
+      onRestart: () => this.restart(),
+    });
+    this.crumble = new Crumble({
+      world: this.world,
+      renderer: this.renderer,
+      audio: this.audio,
+      onIntegrity: (value) => {
+        if (this.state === 'play' && !this.shotFrozen) this.updateHud(value);
+      },
+      onLose: (cause) => this.lose(cause),
+    });
+    this.player = new Player({
+      world: this.world,
+      renderer: this.renderer,
+      audio: this.audio,
+      callbacks: {
+        onBreak: (cell) => this.crumble.onBlockRemoved(cell),
+        onPlace: (cell, id) => {
+          this.blocksPlaced++;
+          this.crumble.onBlockPlaced(cell, id);
+          if (id === 6) this.hud.toast('Anchor Root placed — the rim around it is held.');
+        },
+        onSelect: (index) => this.hud.select(index),
+        onRestart: () => this.restart(),
+        onMute: () => this.toggleMute(),
+        onLockChange: (locked) => {
+          if (!locked && this.state === 'play' && !this.shotFrozen) {
+            this.hud.toast('Click the world to recapture the mouse');
+          }
+        },
+      },
+    });
+
+    this.hud.showTitle();
+    this.renderer.setCameraPose({ x: 30, y: 36, z: 66 }, { x: 32, y: 20, z: 32 });
+    this.exposeDebug();
+    if (shot) {
+      setupShot(shot, this);
+    }
+    requestAnimationFrame((t) => this.loop(t));
   }
-}
 
-function runShot(name) {
-  const best = stageShot(name, game);
-  const mouse = { x: VIEW.width / 2 + 40, y: VIEW.height / 2 + 30 };
-  let painted = 0;
-  function paint() {
-    renderer.draw(game, mouse, best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
+  exposeDebug() {
+    const self = this;
+    window.__skyfall = {
+      get state() { return self.state; },
+      get world() { return self.world; },
+      get player() { return self.player; },
+      get crumble() { return self.crumble; },
+      get renderer() { return self.renderer; },
+      get score() { return self.currentScore(); },
+      start: () => self.startPlay(),
+      restart: () => self.restart(),
+      collectAll() {
+        for (const shard of self.world.shards) {
+          if (shard.collected) continue;
+          shard.collected = true;
+          self.shardsCollected++;
+          self.renderer.setShardCollected(shard.id);
+        }
+        self.updateHud();
+      },
+      teleportCamp() {
+        const c = self.world.camp;
+        self.player.position.set(c.x, c.y + 0.1, c.z);
+        self.player.velocity.set(0, 0, 0);
+      },
+      breakAt: () => self.player.breakBlock(),
+      placeAt: () => self.player.placeBlock(),
+      forceWave: () => self.crumble.forceWave(),
+      collapse: () => self.crumble.collapseForTest(),
+      setCrumbleTimer: (t) => { self.crumble.timer = t; },
+      setPosition: (x, y, z) => self.player.position.set(x, y, z),
+    };
   }
-  requestAnimationFrame(paint);
-}
 
-function runGame() {
-  const input = createInput(canvas, VIEW);
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
+  startPlay() {
+    if (this.state === 'play') return;
+    this.audio.unlock();
+    this.state = 'play';
+    this.player.enabled = true;
+    this.player.reset(this.world.spawn);
+    this.hud.showPlay();
+    this.hud.select(0);
+    this.startTime = performance.now();
+    this.elapsed = 0;
+    this.updateHud();
+    this.player.requestLock();
+    if (!this.shotFrozen) {
+      this.hud.toast('Collect 12 Skyshards, then reach the Cloud Camp', 2600);
+    }
+  }
 
-  function finish() {
-    if (game.run.mode === MODE_WON && (best === 0 || game.run.time < best)) {
-      best = Math.floor(game.run.time);
-      try {
-        window.localStorage.setItem(BEST_KEY, String(best));
-      } catch {
-        // Storage can be off: the best time then lasts this visit only.
+  restart() {
+    this.audio.unlock();
+    this.world = new World(this.seed);
+    this.renderer.clearEffects();
+    this.renderer.world = this.world;
+    this.renderer.rebuildWorld();
+    this.renderer.buildShards();
+    this.crumble.reset(this.world);
+    this.player.setWorld(this.world);
+    this.shardsCollected = 0;
+    this.blocksPlaced = 0;
+    this.elapsed = 0;
+    this.startTime = performance.now();
+    this.state = 'play';
+    this.player.enabled = true;
+    this.hud.showPlay();
+    this.hud.select(0);
+    this.hud.setMuted(this.audio.muted);
+    this.updateHud();
+    this.player.requestLock();
+    this.hud.toast('The isles are whole again. Build inward.', 2200);
+  }
+
+  currentScore() {
+    const timeBonus = Math.max(0, 300 - this.elapsed);
+    return Math.round(this.shardsCollected * 100 + this.blocksPlaced * 10 + timeBonus);
+  }
+
+  updateHud(integrityOverride) {
+    this.hud.update({
+      shards: this.shardsCollected,
+      total: SHARD_TOTAL,
+      integrity: integrityOverride ?? this.crumble.integrity,
+      nextWave: this.crumble.nextWaveIn,
+      score: this.currentScore(),
+    });
+  }
+
+  collectShards() {
+    for (const shard of this.world.shards) {
+      if (shard.collected) continue;
+      const dx = shard.x - this.player.position.x;
+      const dy = shard.y - (this.player.position.y + 0.9);
+      const dz = shard.z - this.player.position.z;
+      if (dx * dx + dy * dy + dz * dz < 2.2) {
+        shard.collected = true;
+        this.shardsCollected++;
+        this.renderer.setShardCollected(shard.id);
+        this.audio.chime();
+        this.hud.toast(`Skyshard ${this.shardsCollected} / ${SHARD_TOTAL}`);
       }
     }
   }
 
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    const actions = input.takeActions();
-    const { run } = game;
-    if (actions & ACTION_CONFIRM && (run.mode === MODE_TITLE || run.mode === MODE_WON || run.mode === MODE_LOST)) {
-      game.reset();
-      run.mode = MODE_PLAY;
-      input.takeClicks();
-    } else if (actions & ACTION_PAUSE && run.mode === MODE_PLAY) run.mode = MODE_PAUSED;
-    else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && run.mode === MODE_PAUSED) run.mode = MODE_PLAY;
-    while (accumulator >= STEP) {
-      const clicks = input.takeClicks();
-      const before = run.mode;
-      game.step(STEP, { move: input.move(), jump: input.jump(), slot: input.takeSlot(), dig: clicks.dig, place: clicks.place, mouse: input.mouse });
-      if (before === MODE_PLAY && run.mode !== MODE_PLAY && run.mode !== MODE_PAUSED) finish();
-      accumulator -= STEP;
+  checkWin() {
+    if (this.shardsCollected < SHARD_TOTAL) return;
+    const dx = this.player.position.x - this.world.camp.x;
+    const dz = this.player.position.z - this.world.camp.z;
+    const dy = this.player.position.y - this.world.camp.y;
+    if (dx * dx + dz * dz < 4.2 * 4.2 && Math.abs(dy) < 4) {
+      this.win();
     }
-    renderer.draw(game, input.mouse, best);
   }
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && game.run.mode === MODE_PLAY) game.run.mode = MODE_PAUSED;
-  });
-  requestAnimationFrame(frame);
+  win() {
+    if (this.state !== 'play') return;
+    this.state = 'win';
+    this.player.enabled = false;
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.hud.showWin({ score: this.currentScore(), time: this.elapsed });
+    this.audio.win();
+  }
+
+  lose(cause) {
+    if (this.state !== 'play') return;
+    this.state = 'lose';
+    this.player.enabled = false;
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.hud.showLose({
+      score: this.currentScore(),
+      shards: this.shardsCollected,
+      time: this.elapsed,
+      cause,
+    });
+    this.audio.lose();
+  }
+
+  toggleMute() {
+    const muted = this.audio.toggleMute();
+    this.hud.setMuted(muted);
+    this.hud.toast(muted ? 'Sound muted' : 'Sound on', 1100);
+  }
+
+  loop(now) {
+    const dt = Math.min(0.05, Math.max(0, (now - this.lastTime) / 1000));
+    this.lastTime = now;
+    this.titleAngle += dt;
+
+    if (!this.shotFrozen) {
+      if (this.state === 'play') {
+        this.player.update(dt);
+        this.crumble.update(dt);
+        this.collectShards();
+        this.checkWin();
+        this.updateHud();
+        if (this.player.position.y < -12) this.lose('void');
+        this.elapsed += dt;
+      } else if (this.state === 'title') {
+        const a = this.titleAngle * 0.07;
+        this.renderer.setCameraPose(
+          { x: 32 + Math.sin(a) * 9, y: 35.5, z: 64 + Math.cos(a) * 5 },
+          { x: 32, y: 20, z: 32 },
+        );
+      }
+    }
+
+    if (this.state === 'play' && !this.shotFrozen) this.renderer.syncCamera(this.player);
+    this.renderer.update(dt, this.titleAngle);
+    this.renderer.render();
+    requestAnimationFrame((t) => this.loop(t));
+  }
 }
 
-if (shot) runShot(shot);
-else runGame();
+new Game();
